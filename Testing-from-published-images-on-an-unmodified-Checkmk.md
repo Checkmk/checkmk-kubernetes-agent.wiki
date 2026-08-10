@@ -4,7 +4,7 @@ This page documents how to test it using the published master-branch images and 
 
 ## Pull Mode
 
-First, we deploy the agent in-cluster. Eventually, a Quick Setup will guide the user through how to do this.
+First, we deploy the in-cluster agent. Eventually, a Quick Setup will guide the user through how to do this.
 
 Create a file, `values.yaml` with the following:
 
@@ -100,4 +100,147 @@ Replace `localhost` below with the IP of your node.
 <img width="833" height="483" alt="image" src="https://github.com/user-attachments/assets/b2705759-3e14-4106-aaf9-b85a0bc3e4ea" />
 
 Then proceed to the section below on creating your DCD rule.
+
+
+## Push Mode
+
+Create a file, `values.yaml` with the following:
+
+```yaml
+clusterName: mytest
+clusterHostName: mytest
+logLevel: debug
+
+metricsFetcher:
+  image:
+    tag: master
+
+metricsCache:
+  image:
+    tag: master
+
+push:
+  enabled: true
+```
+
+Before we can proceed, we need to collect some information from Checkmk:
+* A one-time-token (OTT)
+* The site CA certificate for push mode registration
+
+First, download the site certificate:
+
+Setup > Certificate overview
+
+<img width="653" height="362" alt="image" src="https://github.com/user-attachments/assets/8d3e7e60-a648-4867-a0cb-3ad044aa8899" />
+
+Download the certificate with description "Signing the site certificate":
+<img width="1247" height="558" alt="image" src="https://github.com/user-attachments/assets/0279f031-2300-4385-b36b-17026c0a3da1" />
+
+Now, create a new host and set "Checkmk agent connection mode" to push mode. You can also set "IP address family" to "No IP".
+
+> [!NOTE]  
+> The name of this host **must exactly match** the `clusterHostName` setting in your `values.yaml` (`mytest` in the above example).
+
+After you set "Checkmk agent connection mode" a button should appear next to the dropdown. Press this button to open a slideout.
+
+> [!NOTE]  
+> In Checkmk `master`/3.0 there is currently a bug where this button does not show after selecting pull mode. To work around this, click **show more** on the right side of the "Basic settings" section of the "Add host" page, and click the check box next to "Monitored on relay" (keep the value set to the default, "No Relay"). This will force the button to show up.
+
+<img width="926" height="620" alt="image" src="https://github.com/user-attachments/assets/8cf864d4-c2a2-4d49-8e61-a8462ad3a0c6" />
+
+In the slideout, keep the default selection: Linux > DEB. Click "Save host & next step".
+
+> [!IMPORTANT]  
+> **Do not** run any command provided by the slideout. We are **only** doing this to generate a one-time token.
+
+<img width="806" height="510" alt="image" src="https://github.com/user-attachments/assets/397f76c4-a046-4c8e-9f97-d12d3ea4166c" />
+
+Click "Generate one-time token" and click "Next step: Register agent". Again, do not run (or save) any command provided by the slideout.
+
+<img width="1048" height="588" alt="image" src="https://github.com/user-attachments/assets/19b805a9-473a-4bff-8467-ef7f42c8995c" />
+
+On the "Register agent" step, click "Generate one-time token"
+
+<img width="1049" height="612" alt="image" src="https://github.com/user-attachments/assets/53ca02b1-81d0-4b2c-a764-adb28379d56c" />
+
+This will generate the token we need:
+
+<img width="1035" height="734" alt="image" src="https://github.com/user-attachments/assets/862a7107-b973-4fac-8bce-395fde33d22e" />
+
+Copy the string beginning with (and including) `0:`, in this example, copy `0:c9081d9e-4b01-40c7-86b0-ef1afe91f918`. Also take note of the **server hostname and port number** in the output. Once you have copied the token to your clipboard, you can complete the rest of the slideout and save the host.
+
+Run the following:
+
+```bash
+helm upgrade --install rustik oci://ghcr.io/checkmk/charts/cmk-rustik \
+  --version 0.0.0-master \
+  -n checkmk-monitoring \
+  --create-namespace \
+  --values values.yaml \
+  --set-file push.siteCaCertificate=<path to your downloaded ca.pem> \
+  --set push.registrationToken=<your token including the 0: at the start> \
+  --set push.url=https://<hostname>:<port number>/<site name>
+```
+
+For example, the last three arguments might be something like:
+
+```bash
+  --set-file push.siteCaCertificate=$HOME/Downloads/ca.pem \
+  --set push.registrationToken=0:c9081d9e-4b01-40c7-86b0-ef1afe91f918 \
+  --set push.url=https://localhost:8000/heute
+```
+
+> [!NOTE]  
+> Helm's `--set-file` does not expand `~`, use `$HOME` instead if you need to refer to your home directory.
+
+You should see output like the following:
+
+```
+Release "rustik" does not exist. Installing it now.
+Pulled: ghcr.io/checkmk/charts/cmk-rustik:0.0.0-master
+Digest: sha256:64f1cb86135dc564fc6417b3ea4dfc2d89f6e6a1c894d0328ab53776eebdb16f
+NAME: rustik
+LAST DEPLOYED: Mon Aug 10 13:34:19 2026
+NAMESPACE: checkmk-monitoring
+STATUS: deployed
+REVISION: 1
+DESCRIPTION: Install complete
+TEST SUITE: None
+```
+
+Wait a few seconds for things to spin up. You can check the status with `kubectl get pod -n checkmk-monitoring`. You should see:
+  * A **single** `metrics-cache` pod; and
+  * A `metrics-fetcher` pod **for every node** in the cluster
+  * Everything should have status `Running`
+
+```
+$ kubectl get pod -n checkmk-monitoring
+NAME                                               READY   STATUS    RESTARTS   AGE
+rustik-cmk-rustik-metrics-cache-6fbb989f5b-ncvth   1/1     Running   0          2m16s
+rustik-cmk-rustik-metrics-fetcher-fc4wg            1/1     Running   0          2m16s
+```
+
+If all goes well, you should also see a secret get created called `metrics-cache-cmk-push-cert` in the `checkmk-monitoring` namespace (along with several others):
+
+```
+[tmp]$ kubectl get secret -n checkmk-monitoring 
+NAME                                  TYPE                 DATA   AGE
+metrics-cache-cmk-push-cert           Opaque               4      68s  # <---- success!
+rustik-cmk-rustik-intra-cluster-ca    kubernetes.io/tls    3      162m
+rustik-cmk-rustik-push-registration   Opaque               2      69s
+sh.helm.release.v1.rustik.v1          helm.sh/release.v1   1      69s
+```
+
+Now push should be working. If you run into issues, check `kubectl logs` on the metrics-cache pod. Otherwise, you should see log lines like:
+
+```
+2026-08-10T14:15:56.264526Z DEBUG Successfully pushed metrics to Checkmk server
+```
+
+Then proceed to the section below on creating your DCD rule.
+
+## Creating your DCD rule
+
+Now that you have data coming into Checkmk, we must create a DCD rule so that piggyback hosts get created from the sections.
+
 
