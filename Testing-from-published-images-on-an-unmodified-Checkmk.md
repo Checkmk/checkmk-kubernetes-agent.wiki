@@ -243,4 +243,16 @@ Then proceed to the section below on creating your DCD rule.
 
 Now that you have data coming into Checkmk, we must create a DCD rule so that piggyback hosts get created from the sections.
 
+Go to Setup > Dynamic host management:
 
+<img width="590" height="431" alt="image" src="https://github.com/user-attachments/assets/021c6594-7204-4c5c-aabc-11fcdbb9c1fb" />
+
+Click "Add connection", and set up a new Piggyback connector:
+
+<img width="1155" height="1167" alt="image" src="https://github.com/user-attachments/assets/2f9fa9b9-de9d-42dd-9c21-b203fcec4f69" />
+
+Now **activate your changes** and wait for DCD to run (up to two minutes in the worst case: one minute per DCD cycle and one minute per Push cycle from the in-cluster agent).
+
+Soon, resources will begin to show up as hosts (note that pod hosts are **disabled by default** so you will not see them):
+
+<img width="551" height="433" alt="image" src="https://github.com/user-attachments/assets/eee9916c-2f6a-4814-8846-e75d3e15edb2" />
