@@ -155,7 +155,7 @@ In the slideout, keep the default selection: Linux > DEB. Click "Save host & nex
 
 <img width="806" height="510" alt="image" src="https://github.com/user-attachments/assets/397f76c4-a046-4c8e-9f97-d12d3ea4166c" />
 
-Click "Next step: Register agent". Again, do not run (or save) any command provided by the slideout.
+Click "Generate one-time token" and click "Next step: Register agent". Again, do not run (or save) any command provided by the slideout.
 
 <img width="1048" height="588" alt="image" src="https://github.com/user-attachments/assets/19b805a9-473a-4bff-8467-ef7f42c8995c" />
 
