@@ -1,10 +1,10 @@
-Because we are targeting compatibility with existing check plugins, most of rustik works just fine on an unmodified Checkmk 2.5 instance.
+Because we are targeting compatibility with existing check plugins, the sections produced by the Checkmk Kubernetes Agent work with an unmodified Checkmk 2.5 instance. The native pull-mode setup and push receiver are available in Checkmk 3.0.
 
 This page documents how to test it using the published master-branch images and Helm chart.
 
 ## Pull Mode
 
-First, we deploy the in-cluster agent. Eventually, a Quick Setup will guide the user through how to do this.
+First, deploy the in-cluster agent. These steps document the manual setup for testing the published master build.
 
 Create a file, `values.yaml` with the following:
 
@@ -16,11 +16,7 @@ clusterName: mytest
 clusterHostName: mytest
 logLevel: debug
 
-metricsFetcher:
-  image:
-    tag: master
-
-metricsCache:
+clusterAggregator:
   image:
     tag: master
 
@@ -28,61 +24,66 @@ metricsCache:
     type: NodePort
     nodePort: 30050
 
+nodeScraper:
+  image:
+    tag: master
+
 pull:
   enabled: true
   authentication:
     enabled: false
 ```
 
-This will bind the `metrics-cache` service to port 30050 via `NodePort`.
+This exposes the `cluster-aggregator` pull service on port 30050 of every Kubernetes node via `NodePort`.
 
 > [!NOTE]
-> The test YAML above uses `NodePort`. If you'd rather use an `Ingress` and already have an ingress controller, you can create an `Ingress` manually targeting the service `<release name>-cmk-rustik-metrics-cache-pull` and the named port `pull`. Note that `<release name>` will be `rustik` if you follow the command below.
+> The test YAML above uses `NodePort`. The chart can also expose pull mode with a `LoadBalancer` by setting `clusterAggregator.service.type: LoadBalancer`, or through an existing ingress controller by enabling and configuring `clusterAggregator.ingress`. With the release name below, the pull Service is `checkmk-agent-cluster-aggregator-pull`.
 
 Run the following:
 
 ```bash
-helm upgrade --install rustik oci://ghcr.io/checkmk/charts/cmk-rustik \
+helm upgrade --install checkmk-agent oci://ghcr.io/checkmk/charts/checkmk-agent \
   --version 0.0.0-master \
   -n checkmk-monitoring \
   --create-namespace \
   --values values.yaml
 ```
 
-You should see output like the following:
+Helm should report `STATUS: deployed`. It also prints post-install hints like these:
 
 ```
-Release "rustik" does not exist. Installing it now.
-Pulled: ghcr.io/checkmk/charts/cmk-rustik:0.0.0-master
-Digest: sha256:64f1cb86135dc564fc6417b3ea4dfc2d89f6e6a1c894d0328ab53776eebdb16f
-NAME: rustik
-LAST DEPLOYED: Mon Aug 10 13:34:19 2026
-NAMESPACE: checkmk-monitoring
-STATUS: deployed
-REVISION: 1
-DESCRIPTION: Install complete
-TEST SUITE: None
+Checkmk Kubernetes Agent has been installed.
+
+Pull mode is enabled.
+
+The pull endpoint is exposed on a port of every Kubernetes node.
+...
+Then use:
+  http://<node-address>:30050
+
+Pull authentication is disabled.
 ```
 
 Wait a few seconds for things to spin up. You can check the status with `kubectl get pod -n checkmk-monitoring`. You should see:
-  * A **single** `metrics-cache` pod; and
-  * A `metrics-fetcher` pod **for every eligible Linux node** in the cluster
-  * Everything should have status `Running`
+
+  * A **single** `cluster-aggregator` pod;
+  * A `node-scraper` pod **for every eligible Linux node** in the cluster; and
+  * Everything should have status `Running`.
 
 ```
 $ kubectl get pod -n checkmk-monitoring
-NAME                                               READY   STATUS    RESTARTS   AGE
-rustik-cmk-rustik-metrics-cache-6fbb989f5b-ncvth   1/1     Running   0          2m16s
-rustik-cmk-rustik-metrics-fetcher-fc4wg            1/1     Running   0          2m16s
+NAME                                                READY   STATUS    RESTARTS   AGE
+checkmk-agent-cluster-aggregator-6fbb989f5b-ncvth   1/1     Running   0          2m16s
+checkmk-agent-node-scraper-fc4wg                    1/1     Running   0          2m16s
 ```
 
-Now you should be able to see section data if you do `curl some-node:30050/pull/sections` replacing `some-node` with the IP address of some node in your cluster. Pull mode is now working.
+Now you should be able to see section data if you do `curl http://some-node:30050/pull/sections`, replacing `some-node` with the IP address of some node in your cluster. Pull mode is now working.
 
 Now you can use the data from it in Checkmk.
 
-If using Checkmk 3.0 dailies, you can use the ruleset "Kubenetes pull mode" (will be renamed in the future). Set the base URL to `http://yourcluster:30050`. The Helm chart now also lets you configure an Ingress if you prefer.
+If using Checkmk 3.0 dailies, you can use the ruleset "Kubernetes pull mode". Set the base URL to `http://yourcluster:30050`. Checkmk appends `/pull/sections` automatically. Because this test deployment disables authentication, enter any non-empty shared secret in the rule; the in-cluster agent ignores it. Production deployments should enable authentication and use the same secret on both sides.
 
-In Checkmk 2.5, we can use a trick use a trick to see the pull-mode data, `curl`ing the agent as a data source, see below:
+In Checkmk 2.5, we can use a trick to see the pull-mode data by using `curl` as an individual program call, as described below:
 
 First, create a host:
 
@@ -106,6 +107,8 @@ Then proceed to the section below on creating your DCD rule.
 
 ## Push Mode
 
+Push mode requires Checkmk 3.0 Ultimate Edition or higher.
+
 Create a file, `values.yaml` with the following:
 
 ```yaml
@@ -113,11 +116,11 @@ clusterName: mytest
 clusterHostName: mytest
 logLevel: debug
 
-metricsFetcher:
+clusterAggregator:
   image:
     tag: master
 
-metricsCache:
+nodeScraper:
   image:
     tag: master
 
@@ -126,6 +129,7 @@ push:
 ```
 
 Before we can proceed, we need to collect some information from Checkmk:
+
 * A one-time token (OTT)
 * The site CA certificate for push mode registration
 
@@ -180,75 +184,72 @@ kubectl create namespace checkmk-monitoring
 Create a Kubernetes Secret containing the one-time token and site CA. The key names must be exactly `token` and `site-ca-pem`. Replace the example token and certificate path with your own:
 
 ```bash
-kubectl create secret generic rustik-push-registration \
+kubectl create secret generic checkmk-agent-push-registration \
   --namespace checkmk-monitoring \
   --from-literal=token=0:c9081d9e-4b01-40c7-86b0-ef1afe91f918 \
   --from-file=site-ca-pem="$HOME/Downloads/ca.pem"
 ```
 
-Now install rustik, setting `push.registrationSecret` to the name of that Secret:
+Now install the Checkmk Kubernetes Agent, setting `push.registrationSecret` to the name of that Secret:
 
 ```bash
-helm upgrade --install rustik oci://ghcr.io/checkmk/charts/cmk-rustik \
+helm upgrade --install checkmk-agent oci://ghcr.io/checkmk/charts/checkmk-agent \
   --version 0.0.0-master \
   -n checkmk-monitoring \
   --values values.yaml \
-  --set push.registrationSecret=rustik-push-registration \
-  --set push.url=https://<hostname>:<port number>/<site name>
+  --set push.registrationSecret=checkmk-agent-push-registration \
+  --set push.url=https://checkmk.example.com:8000/mysite
 ```
 
-For example, the final two arguments might be:
+Replace the hostname, port, and site name in `push.url` with the values shown by Checkmk. For example, the final two arguments might be:
 
 ```bash
-  --set push.registrationSecret=rustik-push-registration \
+  --set push.registrationSecret=checkmk-agent-push-registration \
   --set push.url=https://checkmk.example.com:8000/heute
 ```
 
-You should see output like the following:
+Helm should report `STATUS: deployed`. It also prints post-install hints like these:
 
 ```
-Release "rustik" does not exist. Installing it now.
-Pulled: ghcr.io/checkmk/charts/cmk-rustik:0.0.0-master
-Digest: sha256:64f1cb86135dc564fc6417b3ea4dfc2d89f6e6a1c894d0328ab53776eebdb16f
-NAME: rustik
-LAST DEPLOYED: Mon Aug 10 13:34:19 2026
-NAMESPACE: checkmk-monitoring
-STATUS: deployed
-REVISION: 1
-DESCRIPTION: Install complete
-TEST SUITE: None
+Checkmk Kubernetes Agent has been installed.
+
+Push mode is enabled.
+
+Push mode sends monitoring data to:
+  https://checkmk.example.com:8000/heute
 ```
 
 Wait a few seconds for things to spin up. You can check the status with `kubectl get pod -n checkmk-monitoring`. You should see:
-  * A **single** `metrics-cache` pod; and
-  * A `metrics-fetcher` pod **for every eligible Linux node** in the cluster
-  * Everything should have status `Running`
+
+  * A **single** `cluster-aggregator` pod;
+  * A `node-scraper` pod **for every eligible Linux node** in the cluster; and
+  * Everything should have status `Running`.
 
 ```
 $ kubectl get pod -n checkmk-monitoring
-NAME                                               READY   STATUS    RESTARTS   AGE
-rustik-cmk-rustik-metrics-cache-6fbb989f5b-ncvth   1/1     Running   0          2m16s
-rustik-cmk-rustik-metrics-fetcher-fc4wg            1/1     Running   0          2m16s
+NAME                                                READY   STATUS    RESTARTS   AGE
+checkmk-agent-cluster-aggregator-6fbb989f5b-ncvth   1/1     Running   0          2m16s
+checkmk-agent-node-scraper-fc4wg                    1/1     Running   0          2m16s
 ```
 
-If all goes well, metrics-cache creates a Secret called `metrics-cache-cmk-push-cert` in the `checkmk-monitoring` namespace. The `rustik-push-registration` Secret is the one you created above:
+If all goes well, `cluster-aggregator` creates a Secret called `cmk-signed-push-cert` in the `checkmk-monitoring` namespace. The `checkmk-agent-push-registration` Secret is the one you created above:
 
 ```
 [tmp]$ kubectl get secret -n checkmk-monitoring
 NAME                                  TYPE                 DATA   AGE
-metrics-cache-cmk-push-cert           Opaque               4      68s  # <---- success!
-rustik-cmk-rustik-intra-cluster-ca    kubernetes.io/tls    3      162m
-rustik-push-registration              Opaque               2      69s
-sh.helm.release.v1.rustik.v1          helm.sh/release.v1   1      69s
+cmk-signed-push-cert                  Opaque               4      68s  # <---- success!
+checkmk-agent-intra-cluster-ca        kubernetes.io/tls    3      162m
+checkmk-agent-push-registration       Opaque               2      69s
+sh.helm.release.v1.checkmk-agent.v1   helm.sh/release.v1   1      69s
 ```
 
-After `metrics-cache-cmk-push-cert` has been created, the registration Secret is no longer needed. You may remove it; metrics-cache will continue using its persisted client certificate:
+After `cmk-signed-push-cert` has been created, the registration Secret is no longer needed. You may remove it; `cluster-aggregator` will continue using its persisted client certificate:
 
 ```bash
-kubectl delete secret rustik-push-registration -n checkmk-monitoring
+kubectl delete secret checkmk-agent-push-registration -n checkmk-monitoring
 ```
 
-Now push should be working. If you run into issues, check `kubectl logs` on the metrics-cache pod. Otherwise, you should see log lines like:
+Now push should be working. If you run into issues, check the `cluster-aggregator` logs with `kubectl logs deployment/checkmk-agent-cluster-aggregator -n checkmk-monitoring`. Otherwise, you should see log lines like:
 
 ```
 2026-08-10T14:15:56.264526Z DEBUG Successfully pushed metrics to Checkmk server
