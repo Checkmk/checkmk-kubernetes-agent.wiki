@@ -78,9 +78,11 @@ rustik-cmk-rustik-metrics-fetcher-fc4wg            1/1     Running   0          
 
 Now you should be able to see section data if you do `curl some-node:30050/pull/sections` replacing `some-node` with the IP address of some node in your cluster. Pull mode is now working.
 
-Now you can use the data from it in Checkmk. Since we are assuming an unmodified Checkmk 2.5, it means we do not for now rely on a special agent. Future versions of Checkmk will have a special agent (and related ruleset) that can automatically query the above URL.
+Now you can use the data from it in Checkmk.
 
-For now, in Checkmk 2.5 or later, we'll use a trick to see the pull-mode data.
+If using Checkmk 3.0 dailies, you can use the ruleset "Kubenetes pull mode" (will be renamed in the future). Set the base URL to `http://yourcluster:30050`. The Helm chart now also lets you configure an Ingress if you prefer.
+
+In Checkmk 2.5, we can use a trick use a trick to see the pull-mode data, `curl`ing the agent as a data source, see below:
 
 First, create a host:
 
